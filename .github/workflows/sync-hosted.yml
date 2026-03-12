@@ -12,9 +12,6 @@ env:
 on:
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 concurrency:
   group: sync-hosted2
   cancel-in-progress: true
@@ -22,6 +19,8 @@ concurrency:
 jobs:
   sync-hosted2:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -91,11 +90,6 @@ jobs:
             exit 1
           fi
 
-      - name: Snapshot hosted configuration patch
-        run: |
-          mkdir -p "$RUNNER_TEMP/hosted2-config"
-          cp hosting-changes.patch "$RUNNER_TEMP/hosted2-config/hosting-changes.patch"
-
       - name: Rebuild target branch from fork main
         run: |
           set -euo pipefail
@@ -123,9 +117,6 @@ jobs:
           rm -rf "$CONTENT_SOURCE_PATH"
           rm -rf .sources
 
-          git apply --check --3way "$RUNNER_TEMP/hosted2-config/hosting-changes.patch"
-          git apply --3way "$RUNNER_TEMP/hosted2-config/hosting-changes.patch"
-
       - name: Commit hosted branch contents
         run: |
           git add -A
@@ -138,3 +129,51 @@ jobs:
       - name: Push target branch
         run: |
           git push --force-with-lease origin "$TEMP_BRANCH:$TARGET_BRANCH"
+
+  deploy-pages:
+    name: Build and Deploy
+    needs: sync-hosted2
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout rebuilt hosted branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_BRANCH }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Create workshop database
+        run: npm run create:db
+        env:
+          GITHUB_REPO_URL: ${{ github.event.repository.html_url }}
+
+      - name: Build website
+        run: npm run build:website
+        env:
+          SEARCH_URL: ${{ secrets.SEARCH_URL }}
+          BASE_HREF: /GHCopilotHoL/
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v4
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: packages/website/dist/website
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
