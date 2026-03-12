@@ -1,0 +1,140 @@
+name: Sync Hosted2 Branch
+
+env:
+  UPSTREAM_REPOSITORY: Philess/GHCopilotHoL
+  ENGINE_REPOSITORY: microsoft/moaw
+  CONTENT_REPOSITORY: rossboast/GHCopilotHoL
+  TARGET_BRANCH: hosted2
+  TEMP_BRANCH: hosted2-sync
+  CONTENT_SOURCE_PATH: docs
+  TARGET_WORKSHOP_PATH: workshops/github-copilot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-hosted2
+  cancel-in-progress: true
+
+jobs:
+  sync-hosted2:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout MOAW engine source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ENGINE_REPOSITORY }}
+          ref: main
+          path: .sources/moaw
+          sparse-checkout: |
+            package.json
+            package-lock.json
+            packages
+          sparse-checkout-cone-mode: true
+
+      - name: Checkout workshop content source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CONTENT_REPOSITORY }}
+          ref: main
+          path: .sources/content
+          sparse-checkout: |
+            docs
+          sparse-checkout-cone-mode: true
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Configure upstream remote
+        run: |
+          if git remote get-url upstream >/dev/null 2>&1; then
+            git remote set-url upstream "https://github.com/${UPSTREAM_REPOSITORY}.git"
+          else
+            git remote add upstream "https://github.com/${UPSTREAM_REPOSITORY}.git"
+          fi
+
+      - name: Fetch origin and upstream branches
+        run: |
+          git fetch origin --prune
+          git fetch upstream main --prune
+
+      - name: Fast-forward fork main from upstream when needed
+        run: |
+          if git rev-parse --verify origin/main >/dev/null 2>&1 && git rev-parse --verify upstream/main >/dev/null 2>&1; then
+            if git merge-base --is-ancestor origin/main upstream/main; then
+              if [ "$(git rev-parse origin/main)" != "$(git rev-parse upstream/main)" ]; then
+                echo "Fast-forwarding origin/main to upstream/main"
+                git push origin upstream/main:main
+                git fetch origin main --prune
+              else
+                echo "origin/main already matches upstream/main"
+              fi
+            elif git merge-base --is-ancestor upstream/main origin/main; then
+              echo "origin/main is already ahead of upstream/main"
+            else
+              echo "origin/main and upstream/main have diverged; refusing to overwrite fork main"
+              exit 1
+            fi
+          else
+            echo "Missing origin/main or upstream/main"
+            exit 1
+          fi
+
+      - name: Snapshot hosted configuration patch
+        run: |
+          mkdir -p "$RUNNER_TEMP/hosted2-config"
+          cp hosting-changes.patch "$RUNNER_TEMP/hosted2-config/hosting-changes.patch"
+
+      - name: Rebuild target branch from fork main
+        run: |
+          set -euo pipefail
+
+          docs_source=".sources/content/${CONTENT_SOURCE_PATH}"
+          moaw_source=".sources/moaw"
+
+          if [ ! -d "$docs_source" ]; then
+            echo "Missing docs source at $docs_source"
+            exit 1
+          fi
+
+          git checkout -B "$TEMP_BRANCH" origin/main
+
+          rm -rf packages
+          cp -R "$moaw_source/packages" ./packages
+          cp "$moaw_source/package.json" ./package.json
+          cp "$moaw_source/package-lock.json" ./package-lock.json
+
+          rm -rf "$TARGET_WORKSHOP_PATH"
+          mkdir -p "$TARGET_WORKSHOP_PATH"
+          shopt -s dotglob nullglob
+          cp -R "$docs_source"/* "$TARGET_WORKSHOP_PATH"/
+          shopt -u dotglob nullglob
+          rm -rf "$CONTENT_SOURCE_PATH"
+          rm -rf .sources
+
+          git apply --check --3way "$RUNNER_TEMP/hosted2-config/hosting-changes.patch"
+          git apply --3way "$RUNNER_TEMP/hosted2-config/hosting-changes.patch"
+
+      - name: Commit hosted branch contents
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No hosted branch changes to commit"
+          else
+            git commit -m "chore: rebuild $TARGET_BRANCH from main"
+          fi
+
+      - name: Push target branch
+        run: |
+          git push --force-with-lease origin "$TEMP_BRANCH:$TARGET_BRANCH"
