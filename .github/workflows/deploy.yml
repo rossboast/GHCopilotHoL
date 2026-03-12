@@ -2,6 +2,11 @@ name: Deploy
 on:
   push:
     branches: [hosted2]
+    paths:
+      - package.json
+      - package-lock.json
+      - packages/**
+      - workshops/**
   workflow_dispatch:
 
 concurrency:
@@ -21,27 +26,44 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v4
+    - name: Check hosted branch contents
+      id: preflight
+      run: |
+        if [ ! -f package.json ] || [ ! -f package-lock.json ] || [ ! -d packages/website ]; then
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          echo "Hosted branch has not been rebuilt yet; skipping deployment."
+          exit 0
+        fi
+
+        echo "ready=true" >> "$GITHUB_OUTPUT"
     - name: Setup Node.js
+      if: steps.preflight.outputs.ready == 'true'
       uses: actions/setup-node@v4
       with:
         node-version: 22
     - name: Install dependencies
+      if: steps.preflight.outputs.ready == 'true'
       run: npm ci
     - name: Create workshop database
+      if: steps.preflight.outputs.ready == 'true'
       run: npm run create:db
       env:
         GITHUB_REPO_URL: ${{ github.event.repository.html_url }}
     - name: Build website
+      if: steps.preflight.outputs.ready == 'true'
       run: npm run build:website
       env:
         SEARCH_URL: ${{ secrets.SEARCH_URL }}
         BASE_HREF: /GHCopilotHoL/
     - name: Setup GitHub Pages
+      if: steps.preflight.outputs.ready == 'true'
       uses: actions/configure-pages@v4
     - name: Upload artifact
+      if: steps.preflight.outputs.ready == 'true'
       uses: actions/upload-pages-artifact@v3
       with:
         path: packages/website/dist/website
     - name: Deploy to GitHub Pages
+      if: steps.preflight.outputs.ready == 'true'
       id: deployment
       uses: actions/deploy-pages@v4
